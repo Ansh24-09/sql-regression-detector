@@ -48,16 +48,36 @@ class CostBaseline:
         return np.exp(self.lr.predict(np.log1p(np.asarray(cost, dtype=float)).reshape(-1, 1)))
 
 
+KINDS = ("gbm", "residual", "tree", "ensemble")
+
+
 @dataclass
 class RuntimeModel:
-    gbm: HistGradientBoostingRegressor
+    """kind:
+    gbm:      GBM on plan-level features predicts log(ms) directly (v0.1 model).
+    residual: GBM predicts log(ms) minus the calibrated Postgres cost estimate.
+    tree:     tree-structured network over plan nodes, also residual over cost.
+    ensemble: mean of residual and tree in log space (default).
+    """
+    gbm: HistGradientBoostingRegressor | None
     baseline: CostBaseline
     feature_names: list[str] = field(default_factory=lambda: list(FEATURE_NAMES))
     version: str = __version__
+    kind: str = "gbm"
+    tree: object | None = None
 
     def predict_ms(self, plans: list[dict], configs: list[dict]) -> np.ndarray:
-        X = np.array([vectorize(p, c) for p, c in zip(plans, configs)])
-        return np.exp(self.gbm.predict(X))
+        if self.kind == "gbm":
+            X = np.array([vectorize(p, c) for p, c in zip(plans, configs)])
+            return np.exp(self.gbm.predict(X))
+        bl = np.log(self.baseline_ms(plans))
+        parts = []
+        if self.kind in ("residual", "ensemble"):
+            X = np.array([vectorize(p, c) for p, c in zip(plans, configs)])
+            parts.append(self.gbm.predict(X) + bl)
+        if self.kind in ("tree", "ensemble"):
+            parts.append(self.tree.predict(plans, configs, bl))
+        return np.exp(np.mean(parts, axis=0))
 
     def baseline_ms(self, plans: list[dict]) -> np.ndarray:
         return self.baseline.predict(np.array([p["Total Cost"] for p in plans]))
@@ -90,10 +110,21 @@ def dataset(records: list[dict]):
     return X, y, cost, groups
 
 
-def train(records: list[dict], seed: int = 0) -> RuntimeModel:
+def train(records: list[dict], seed: int = 0, kind: str = "ensemble") -> RuntimeModel:
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of {KINDS}")
     X, y, cost, _ = dataset(records)
-    gbm = make_gbm(seed).fit(X, np.log(np.maximum(y, MIN_MS)))
-    return RuntimeModel(gbm=gbm, baseline=CostBaseline().fit(cost, y))
+    ly = np.log(np.maximum(y, MIN_MS))
+    base = CostBaseline().fit(cost, y)
+    if kind == "gbm":
+        return RuntimeModel(gbm=make_gbm(seed).fit(X, ly), baseline=base, kind=kind)
+    bl = np.log(base.predict(cost))
+    gbm = make_gbm(seed).fit(X, ly - bl) if kind in ("residual", "ensemble") else None
+    tree = None
+    if kind in ("tree", "ensemble"):
+        from .treemodel import TreeRegressor  # torch is only needed for these kinds
+        tree = TreeRegressor(seed=seed).fit([r["plan"] for r in records], [r["config"] for r in records], ly, bl)
+    return RuntimeModel(gbm=gbm, baseline=base, kind=kind, tree=tree)
 
 
 def evaluate(records: list[dict], split: str = "random", seed: int = 0, test_size: float = 0.25) -> dict:

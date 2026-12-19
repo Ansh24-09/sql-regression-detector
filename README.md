@@ -44,9 +44,60 @@ Plans depend on the machine and on Postgres's sampled statistics, so this exact 
 
 The model only sees what plain `EXPLAIN` gives you in CI: estimated rows, widths and costs per node, plus `work_mem`. It never sees actuals at prediction time.
 
-## Results
+## v0.2: generalizing to query shapes it has never seen
 
-The benchmark was run end to end on two machines with the same code and seed. Reproduce it with `scripts/reproduce.sh`.
+v0.1's weak spot was new query shapes: on held-out templates it barely beat Postgres's own estimate. Learning from 12 templates teaches the model those 12 shapes, not how operators cost. v0.2 fixes that with two changes:
+
+1. **Many more query shapes in training.** [`querygen.py`](sqlregress/querygen.py) generates random join queries over the foreign-key graph (1–5 tables, random predicates, aggregates, top-k), the approach used by learned cost-model research such as MSCN and zero-shot cost models. 4,000 generated queries were collected with `EXPLAIN ANALYZE`, and none of them are hand-written templates.
+2. **Models that compose per operator and fall back to the optimizer.**
+   - *Residual-over-cost GBM:* predicts log(actual / calibrated Postgres estimate), so an unfamiliar plan defaults to the optimizer instead of an arbitrary tree leaf.
+   - *Tree network* ([`treemodel.py`](sqlregress/treemodel.py)): a bottom-up message-passing network over plan nodes in PyTorch. Each node's state comes from its own estimates plus the sum and max of its children's states, evaluated level by level for whole batches. It is also residual over cost.
+   - *Ensemble:* the mean of the two in log space. This is the default model (`models/model.pkl`).
+
+### Held-out templates (q-error, lower is better)
+
+Each of the 12 hand-written templates is predicted by a model that never saw it, trained on the other 11 plus the generated queries. Predictions are pooled across all 3,000 template runs. Source: [`results/generalization.json`](results/generalization.json), reproduced with `python scripts/generalization.py data/plans.jsonl data/gen.jsonl results/generalization.json`.
+
+| predictor | median | p90 | p95 | p99 |
+|---|---|---|---|---|
+| Postgres cost, calibrated to ms | 1.60 | 5.14 | 7.40 | 26.79 |
+| v0.1: GBM, 11 templates only | 1.57 | 4.27 | 8.47 | 15.17 |
+| tree network, 11 templates only | 2.18 | 10.94 | 20.23 | 70.00 |
+| GBM + generated queries | 1.31 | 3.45 | 5.02 | 12.70 |
+| residual-over-cost GBM + generated queries | 1.29 | 2.72 | 4.07 | 12.47 |
+| tree network + generated queries | 1.30 | 2.92 | 4.07 | 17.95 |
+| **v0.2: ensemble (residual GBM + tree) + generated queries** | 1.26 | 2.44 | 3.26 | 15.04 |
+
+**Zero-shot** (trained on generated queries only, no hand-written template at all):
+
+| predictor | median | p90 | p95 | p99 |
+|---|---|---|---|---|
+| Postgres cost, calibrated to ms | 1.66 | 13.94 | 27.93 | 108.46 |
+| residual-over-cost GBM | 1.34 | 2.68 | 3.90 | 15.26 |
+| tree network | 1.29 | 2.81 | 3.80 | 7.08 |
+| **v0.2 ensemble** | 1.28 | 2.38 | 3.22 | 10.32 |
+
+What this shows:
+- On unseen shapes the v0.2 ensemble cuts p90 error from 4.27 to 2.44 and p95 from 8.47 to 3.26, roughly half of Postgres's 5.14 and 7.40.
+- Generated queries matter more than the architecture. The tree network trained on 11 templates alone is *worse* than v0.1 (p90 10.9), but with the generated queries it matches the residual GBM.
+- The tail is still the weak spot. p99 is 15, so the worst 1% of predictions on unseen shapes are still off by more than 10×.
+
+### Injected regressions with v0.2
+
+The 14 scenarios × 10 queries benchmark was run 3 times. All models are scored on the same measured pairs, so the "real" count is identical within a run. Totals are pooled over the 3 runs (machine A). Per-run files are in [`results/inject/`](results/inject/).
+
+| detector | caught | missed | false alarms | recall | precision |
+|---|---|---|---|---|---|
+| **v0.2 ensemble** | 37 | 6 | 11 | 86% | 77% |
+| v0.1 GBM | 30 | 13 | 3 | 70% | 91% |
+| Postgres cost ratio | 31 | 12 | 5 | 72% | 86% |
+| flag any plan change | 43 | 0 | 65 | 100% | 40% |
+
+v0.2 catches more regressions at the cost of more false alarms. Every one of its false alarms was a real slowdown that only just missed the benchmark's definition. All of them came from dropping `idx_orders_custkey`: either 300–500× slower but under the 5 ms absolute bar (0.01 → 4.4–5.0 ms), or 1.4–2.4× slower at 3–5 ms. Raise `--min-delta-ms` if your team only cares about bigger regressions.
+
+## v0.1 results
+
+The v0.1 benchmark (GBM trained on the 12 templates only) was run end to end on two machines with the same code and seed. Reproduce it with `scripts/reproduce.sh`.
 
 | | Machine A | Machine B |
 |---|---|---|
@@ -79,7 +130,7 @@ Data is TPC-H shaped at scale factor 0.1 (600k `lineitem` rows), with a power-la
 | Postgres cost ratio | 7 / 14 | 0 | 7 / 18 | — | 50% / 39% | 100% / — |
 | flag any plan change | 14 / 14 | 22 | — | — | 100% / — | 39% / 50% |
 
-On machine A, the misses were three cases where the model got the direction right but predicted an absolute increase under 5 ms (a 94× slowdown of a 0.03 ms query, twice, and a 3.7× slowdown under `work_mem = 64kB`, which is below the training range), plus one `random_page_cost` change, a setting that never varied in training. The committed [`results/inject.json`](results/inject.json) is machine A's run.
+On machine A, the misses were three cases where the model got the direction right but predicted an absolute increase under 5 ms (a 94× slowdown of a 0.03 ms query, twice, and a 3.7× slowdown under `work_mem = 64kB`, which is below the training range), plus one `random_page_cost` change, a setting that never varied in training.
 
 Caveat: the benchmark queries come from the same templates the model was trained on, and dropped-index environments were part of training. That matches how you'd deploy it, but it isn't a test of generalization to unseen queries. The leave-one-template-out rows above are that test.
 
@@ -90,9 +141,10 @@ pip install -e ".[dev]"
 export SQLREGRESS_DSN=postgresql://postgres@localhost:5432/tpch   # an empty database you own
 
 sqlregress setup --sf 0.1                 # schema from migrations/ + data (~8 s)
-sqlregress collect --n 3000               # EXPLAIN ANALYZE runs -> data/plans.jsonl (~3 min)
-sqlregress evaluate                       # q-error: model vs Postgres cost
-sqlregress train                          # -> models/model.pkl
+sqlregress collect --n 3000               # template runs -> data/plans.jsonl (~3 min)
+sqlregress collect --n 4000 --source random --out data/gen.jsonl --timeout-ms 5000   # generated queries (~9 min)
+python scripts/generalization.py data/plans.jsonl data/gen.jsonl results/generalization.json   # held-out-template eval (~20 min)
+sqlregress train                          # ensemble on both files -> models/model.pkl (~30 s)
 sqlregress inject-eval                    # the regression benchmark
 
 # the gate itself: compare two checkouts
@@ -109,15 +161,17 @@ queries/             the workload the gate protects, one query per file
 sqlregress/
   datagen.py         TPC-H shaped data in pure SQL, with skew and correlation
   workload.py        12 parameterised templates + EXPLAIN ANALYZE collector
+  querygen.py        random join-query generator over the foreign-key graph
   features.py        plan tree -> 87 features (per-operator counts/rows/cost, spill risk, nested-loop risk)
-  model.py           gradient-boosted runtime model, calibrated-cost baseline, q-error eval
+  treemodel.py       bottom-up tree network over plan nodes (PyTorch), residual over cost
+  model.py           model kinds (gbm, residual, tree, ensemble), calibrated-cost baseline, q-error eval
   diff.py            deterministic structural plan diff
   gate.py            base vs head comparison, migration checks, markdown report
   inject.py          injected-regression benchmark
 .github/workflows/
   plan-check.yml     the PR gate (Postgres service, comment on PR, fail on regression)
   ci.yml             tests
-results/             eval.json, inject.json behind the tables above
+results/             generalization.json, inject/, eval.json behind the tables above
 models/model.pkl     trained model (pickle: only load files you produced)
 ```
 
@@ -127,15 +181,17 @@ models/model.pkl     trained model (pickle: only load files you produced)
 
 **Week 2 (done in this MVP):** runtime model, q-error evaluation with an honest leave-one-template-out split, injected-regression benchmark, GitHub Action that comments on PRs.
 
+**v0.2 (done):** random query generator, residual-over-cost GBM, tree network, ensemble, held-out-template and zero-shot evaluation.
+
 **Next, in order of resume value:**
-1. **Generalize to unseen queries.** Train the model on the *residual* over the calibrated cost (so unseen shapes fall back to the optimizer), add per-node featurization with a TreeLSTM or tree convolution, and report the leave-one-template-out q-error again.
+1. **Fix the tail.** p99 on unseen shapes is still above 10×. Look at the worst predictions per template, and add per-node `EXPLAIN ANALYZE` timings (`TIMING ON`) as auxiliary training targets.
 2. **Join Order Benchmark (IMDB).** It's the standard benchmark for cardinality misestimates and makes the results comparable to published work.
 3. **Uncertainty.** Quantile regression or an ensemble, so the gate says "likely 3–9× slower" and only blocks when the lower bound crosses the threshold.
 4. **Weight by traffic.** Read `pg_stat_statements` from production to rank flagged queries by calls × Δms.
 5. **Cardinality model.** Predict per-node actual rows rather than end-to-end time, which is how the research systems (MSCN, Bao) approach it.
 
-## Resume bullets (numbers from this repo, reproduced on two machines)
+## Resume bullets (numbers from this repo)
 
-- Built a Postgres CI gate that predicts query-runtime regressions from `EXPLAIN` plans before deploy; caught 71–89% of injected regressions at 91–94% precision, vs 39–50% recall for Postgres's own cost model and 39–50% precision for naive plan diffing.
-- Trained a gradient-boosted runtime model on 3,000 `EXPLAIN ANALYZE` runs; p90 q-error of 1.3 vs 4.8–7.1 for calibrated optimizer costs on known query templates.
-- Evaluated migrations as what-if scenarios using Postgres transactional DDL (apply, `EXPLAIN`, roll back), with structural plan diffs posted as PR comments via GitHub Actions.
+- Built a Postgres CI gate that predicts query-runtime regressions from `EXPLAIN` plans before deploy and comments plan diffs on PRs; evaluates migrations as what-if scenarios using transactional DDL (apply, `EXPLAIN`, roll back).
+- Cut p90 runtime-prediction error on never-seen query shapes from 4.3× to 2.4× (Postgres's own estimate: 5.1×) with a PyTorch tree network over plan nodes ensembled with a residual-over-cost GBM, trained on 7,000 `EXPLAIN ANALYZE` runs including 4,000 randomly generated join queries.
+- Caught 86% of injected regressions (dropped indexes, config changes, non-sargable rewrites) vs 72% for Postgres's cost ratio, over 3 benchmark runs; naive plan diffing reaches 100% recall at only 40% precision.

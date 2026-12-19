@@ -22,9 +22,12 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--n", type=int, default=2000)
     c.add_argument("--out", default="data/plans.jsonl")
     c.add_argument("--seed", type=int, default=7)
+    c.add_argument("--source", choices=["templates", "random"], default="templates")
+    c.add_argument("--timeout-ms", type=int, default=20000)
 
     t = sub.add_parser("train", help="train the runtime model")
-    t.add_argument("--data", default="data/plans.jsonl")
+    t.add_argument("--data", nargs="+", default=["data/plans.jsonl", "data/gen.jsonl"])
+    t.add_argument("--kind", choices=list(model.KINDS), default="ensemble")
     t.add_argument("--model", default="models/model.pkl")
 
     e = sub.add_parser("evaluate", help="hold-out q-error: model vs Postgres cost")
@@ -46,6 +49,8 @@ def main(argv: list[str] | None = None) -> int:
     i = sub.add_parser("inject-eval", help="injected-regression benchmark")
     i.add_argument("--model", default="models/model.pkl")
     i.add_argument("--queries", default="queries")
+    i.add_argument("--compare", nargs="*", default=[], metavar="NAME=PATH",
+                   help="extra models scored on the same measurements")
     i.add_argument("--out")
 
     a = ap.parse_args(argv)
@@ -57,10 +62,10 @@ def main(argv: list[str] | None = None) -> int:
         _emit(res, a.out)
         return 0
     if a.cmd == "train":
-        recs = list(workload.iter_records(a.data))
+        recs = [r for path in a.data for r in workload.iter_records(path)]
         Path(a.model).parent.mkdir(parents=True, exist_ok=True)
-        model.train(recs).save(a.model)
-        print(f"trained on {len(recs)} plans -> {a.model}")
+        model.train(recs, kind=a.kind).save(a.model)
+        print(f"trained {a.kind} model on {len(recs)} plans -> {a.model}")
         return 0
 
     conn = db.connect(a.dsn)
@@ -68,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(datagen.setup(conn, a.migrations, sf=a.sf)))
     elif a.cmd == "collect":
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-        print(json.dumps(workload.collect(conn, a.out, a.n, seed=a.seed)))
+        print(json.dumps(workload.collect(conn, a.out, a.n, seed=a.seed, source=a.source, timeout_ms=a.timeout_ms)))
     elif a.cmd == "check":
         m = model.RuntimeModel.load(a.model)
         rep = gate.run_gate(conn, m, Path(a.base), Path(a.head), a.ratio, a.min_delta_ms, a.verify)
@@ -82,7 +87,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     elif a.cmd == "inject-eval":
         m = model.RuntimeModel.load(a.model)
-        res = inject.run(conn, m, Path(a.queries))
+        others = {kv.split("=", 1)[0]: model.RuntimeModel.load(kv.split("=", 1)[1]) for kv in a.compare}
+        res = inject.run(conn, m, Path(a.queries), others=others)
         _emit(res["summary"], None)
         if a.out:
             Path(a.out).write_text(json.dumps(res, indent=2))

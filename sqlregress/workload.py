@@ -173,8 +173,14 @@ def sample_env(r: random.Random) -> Env:
 
 
 def collect(conn: psycopg.Connection, out_path: str, n: int, seed: int = 7,
-            per_env: int = 24, timeout_ms: int = 20_000, warmup: bool = True) -> dict:
-    """Collect ~n labelled plans. Each environment is a rolled-back transaction."""
+            per_env: int = 24, timeout_ms: int = 20_000, warmup: bool = True,
+            source: str = "templates") -> dict:
+    """Collect ~n labelled plans. Each environment is a rolled-back transaction.
+
+    source="templates": the 12 hand-written templates.
+    source="random":    randomly generated join queries (template="gen").
+    """
+    from .querygen import random_query
     r = random.Random(seed)
     with conn.cursor() as cur:
         cur.execute("SELECT max(c_custkey) FROM customer")
@@ -187,8 +193,11 @@ def collect(conn: psycopg.Connection, out_path: str, n: int, seed: int = 7,
             with what_if(conn, env.statements() + [f"SET LOCAL statement_timeout = {timeout_ms}"]) as cur:
                 cfg = session_config(cur)
                 for _ in range(min(per_env, n - written)):
-                    name = r.choice(list(TEMPLATES))
-                    sql = TEMPLATES[name](r, stats)
+                    if source == "random":
+                        name, sql = "gen", random_query(r, stats)
+                    else:
+                        name = r.choice(list(TEMPLATES))
+                        sql = TEMPLATES[name](r, stats)
                     try:
                         with conn.transaction():  # savepoint: a timeout must not kill the env
                             if warmup:

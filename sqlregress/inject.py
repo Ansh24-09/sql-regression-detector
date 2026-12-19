@@ -58,7 +58,9 @@ def _time(cur, sql: str) -> tuple[dict, float]:
 
 
 def run(conn: psycopg.Connection, model: RuntimeModel, queries_dir: Path,
-        ratio: float = 1.5, min_delta_ms: float = 5.0) -> dict:
+        ratio: float = 1.5, min_delta_ms: float = 5.0, others: dict | None = None) -> dict:
+    """others: extra {name: RuntimeModel} scored on the same measured pairs."""
+    others = others or {}
     queries = {p.stem: p.read_text() for p in sorted(queries_dir.glob("*.sql"))}
     base = {}
     with conn.cursor() as cur:
@@ -88,7 +90,11 @@ def run(conn: psycopg.Connection, model: RuntimeModel, queries_dir: Path,
                     "model_ratio": float(ph / pb), "cost_ratio": float(ch / cb),
                     "actual_ratio": h_ms / max(b_ms, 0.01),
                 })
-    return {"rows": rows, "summary": {d: confusion(rows, d) for d in ("model", "pg_cost", "any_change")}}
+                for oname, om in others.items():
+                    ob, oh = om.predict_ms([bp, hp], [cfg0, cfg1])
+                    rows[-1][oname] = bool(oh / ob >= ratio and oh - ob >= min_delta_ms)
+    keys = ("model", *others, "pg_cost", "any_change")
+    return {"rows": rows, "summary": {d: confusion(rows, d) for d in keys}}
 
 
 def _shape(plan: dict) -> list:
