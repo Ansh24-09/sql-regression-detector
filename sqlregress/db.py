@@ -19,7 +19,8 @@ STABLE_SETTINGS = {
 
 
 def connect(dsn: str | None = None) -> psycopg.Connection:
-    conn = psycopg.connect(dsn or DEFAULT_DSN, autocommit=True)
+    # client_encoding: a database created as SQL_ASCII would otherwise hand back raw bytes.
+    conn = psycopg.connect(dsn or DEFAULT_DSN, autocommit=True, client_encoding="UTF8")
     with conn.cursor() as cur:
         for k, v in STABLE_SETTINGS.items():
             cur.execute(f"SET {k} = '{v}'")

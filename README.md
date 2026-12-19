@@ -31,6 +31,8 @@ A schema change that looks harmless (drop an "unused" index, change a setting, r
 
 Postgres's own cost says about +10%. The real slowdown is 9× and 1.7×.
 
+Plans depend on the machine and on Postgres's sampled statistics, so this exact example doesn't reproduce everywhere. On an Apple M3, `customer_order_lines` kept its plan, and `shipping_priority` slowed 2.4× (7.6 → 18.1 ms) but the model predicted only 1.34×, below the flag threshold. That's a miss, and the injected-regression benchmark below is the more reliable measure.
+
 ## Where ML fits and where it doesn't
 
 | Deterministic code | Learned model |
@@ -44,34 +46,42 @@ The model only sees what plain `EXPLAIN` gives you in CI: estimated rows, widths
 
 ## Results
 
-Hardware: 4 vCPU cloud container, Postgres 16.15, scale factor 0.1 (600k `lineitem` rows). Data is TPC-H shaped with a power-law skew on `o_custkey` and `l_shipdate` correlated with `o_orderdate`, the two classic causes of bad cardinality estimates. Training data: 3,000 `EXPLAIN ANALYZE` runs across 12 query templates, random parameters, random dropped-index sets and 4 `work_mem` values. Reproduce everything with `scripts/reproduce.sh`.
+The benchmark was run end to end on two machines with the same code and seed. Reproduce it with `scripts/reproduce.sh`.
+
+| | Machine A | Machine B |
+|---|---|---|
+| Hardware | 4 vCPU Linux cloud container | Apple M3, 8 cores, 8 GB |
+| Postgres / scikit-learn | 16.15 / 1.10.0 | 16.16 / 1.10.0 |
+| Full rebuild time | ~3.5 min | 4 min 28 s |
+
+Data is TPC-H shaped at scale factor 0.1 (600k `lineitem` rows), with a power-law skew on `o_custkey` and `l_shipdate` correlated with `o_orderdate`, the two classic causes of bad cardinality estimates. Training data is 3,000 `EXPLAIN ANALYZE` runs across 12 query templates, with random parameters, random dropped-index sets and 4 `work_mem` values.
 
 ### Runtime prediction (q-error, lower is better; 1.0 is perfect)
 
-| split | predictor | median | p90 | p95 | p99 |
+| split | predictor | median (A / B) | p90 (A / B) | p95 (A / B) | p99 (A / B) |
 |---|---|---|---|---|---|
-| random hold-out (750) | **model** | **1.08** | **1.33** | **1.49** | **2.02** |
-| | Postgres cost, calibrated to ms | 1.59 | 4.78 | 8.12 | 22.42 |
-| leave-one-template-out (3,000) | **model** | 1.57 | **4.27** | 8.47 | **15.17** |
-| | Postgres cost, calibrated to ms | 1.60 | 5.14 | 7.40 | 26.79 |
+| random hold-out (750) | **model** | **1.08** / — | **1.33 / 1.28** | **1.49** / — | **2.02** / — |
+| | Postgres cost, calibrated to ms | 1.59 / — | 4.78 / 7.06 | 8.12 / — | 22.42 / — |
+| leave-one-template-out (3,000) | **model** | **1.57 / 1.54** | **4.27 / 6.46** | 8.47 / **10.25** | **15.17 / 21.92** |
+| | Postgres cost, calibrated to ms | 1.60 / 1.87 | 5.14 / 7.76 | **7.40** / 12.40 | 26.79 / 28.64 |
 
-The baseline gets the benefit of a per-machine log-linear fit from cost units to milliseconds, so the comparison is fair.
+(— means the value wasn't recorded on that machine.) The baseline gets the benefit of a per-machine log-linear fit from cost units to milliseconds, so the comparison is fair.
 
-**Honest reading:** on query shapes the model has seen (the realistic CI case, since you train on your own workload), it is far more accurate than the optimizer's cost. On query shapes it has never seen, it is only slightly better at the median and p99, and worse at p95. Tree models don't extrapolate, and that's the main thing to fix next (see the roadmap).
+**Honest reading:** on query shapes the model has seen (the realistic CI case, since you train on your own workload), it is 3–5× more accurate at p90 than the optimizer's cost on both machines. On query shapes it has never seen, it is only modestly better, and on machine A it lost at p95. Tree models don't extrapolate, and that's the main thing to fix next (see the roadmap).
 
 ### Injected-regression benchmark
 
-14 realistic "PRs" (drop each index, drop the PK, shrink `work_mem`, SSD `random_page_cost`, stats target 1, non-sargable rewrites, plus 3 benign changes) × the 10 workload queries = 122 pairs. Ground truth is measured with `EXPLAIN ANALYZE` on both sides: a regression is ≥1.5× slower and ≥5 ms.
+14 realistic "PRs" (drop each index, drop the PK, shrink `work_mem`, SSD `random_page_cost`, stats target 1, non-sargable rewrites, plus 3 benign changes) × the 10 workload queries = 122 pairs. Ground truth is measured with `EXPLAIN ANALYZE` on both sides: a regression is ≥1.5× slower and ≥5 ms. Because ground truth is timed on the machine running the benchmark, the number of real regressions differs between machines (14 on A, 18 on B).
 
-| detector | caught | missed | false alarms | recall | precision |
-|---|---|---|---|---|---|
-| **model (this project)** | **10** | 4 | 1 | **71%** | **91%** |
-| Postgres cost ratio | 7 | 7 | 0 | 50% | 100% |
-| flag any plan change | 14 | 0 | 22 | 100% | 39% |
+| detector | A: caught / real | A: false alarms | B: caught / real | B: false alarms | recall (A / B) | precision (A / B) |
+|---|---|---|---|---|---|---|
+| **model (this project)** | **10 / 14** | 1 | **16 / 18** | 1 | **71% / 89%** | **91% / 94%** |
+| Postgres cost ratio | 7 / 14 | 0 | 7 / 18 | — | 50% / 39% | 100% / — |
+| flag any plan change | 14 / 14 | 22 | — | — | 100% / — | 39% / 50% |
 
-What it misses: in three cases the model got the direction right but predicted an absolute increase under the 5 ms threshold (a 94× slowdown of a 0.03 ms query, twice, and a 3.7× slowdown under `work_mem = 64kB`, which is below the training range). The fourth is a `random_page_cost` change, a setting that never varied in training. Full per-pair results are in [`results/inject.json`](results/inject.json).
+On machine A, the misses were three cases where the model got the direction right but predicted an absolute increase under 5 ms (a 94× slowdown of a 0.03 ms query, twice, and a 3.7× slowdown under `work_mem = 64kB`, which is below the training range), plus one `random_page_cost` change, a setting that never varied in training. The committed [`results/inject.json`](results/inject.json) is machine A's run.
 
-Caveat: the benchmark queries come from the same templates the model was trained on, and dropped-index environments were part of training. That matches how you'd deploy it, but it is not a test of generalization to unseen queries. The leave-one-template-out row above is that test.
+Caveat: the benchmark queries come from the same templates the model was trained on, and dropped-index environments were part of training. That matches how you'd deploy it, but it isn't a test of generalization to unseen queries. The leave-one-template-out rows above are that test.
 
 ## Quick start
 
@@ -124,8 +134,8 @@ models/model.pkl     trained model (pickle: only load files you produced)
 4. **Weight by traffic.** Read `pg_stat_statements` from production to rank flagged queries by calls × Δms.
 5. **Cardinality model.** Predict per-node actual rows rather than end-to-end time, which is how the research systems (MSCN, Bao) approach it.
 
-## Resume bullets (numbers from this repo, not projections)
+## Resume bullets (numbers from this repo, reproduced on two machines)
 
-- Built a Postgres CI gate that predicts query-runtime regressions from `EXPLAIN` plans before deploy; caught 10 of 14 injected regressions at 91% precision, vs 7 of 14 for Postgres's own cost model and 39% precision for naive plan diffing.
-- Trained a gradient-boosted runtime model on 3,000 `EXPLAIN ANALYZE` runs; cut p90 q-error from 4.78 to 1.33 vs calibrated optimizer costs on known query templates.
+- Built a Postgres CI gate that predicts query-runtime regressions from `EXPLAIN` plans before deploy; caught 71–89% of injected regressions at 91–94% precision, vs 39–50% recall for Postgres's own cost model and 39–50% precision for naive plan diffing.
+- Trained a gradient-boosted runtime model on 3,000 `EXPLAIN ANALYZE` runs; p90 q-error of 1.3 vs 4.8–7.1 for calibrated optimizer costs on known query templates.
 - Evaluated migrations as what-if scenarios using Postgres transactional DDL (apply, `EXPLAIN`, roll back), with structural plan diffs posted as PR comments via GitHub Actions.
