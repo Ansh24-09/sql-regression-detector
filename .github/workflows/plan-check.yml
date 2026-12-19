@@ -32,6 +32,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: pip install torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
       - run: pip install -e .
       - name: Check out base branch next to head
         run: git worktree add /tmp/base "${{ github.event.pull_request.base.sha }}"

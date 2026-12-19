@@ -63,14 +63,19 @@ def _synthetic_records(n=300, seed=0):
     return recs
 
 
-def test_model_learns_what_cost_misses(tmp_path):
+@pytest.mark.parametrize("kind", model.KINDS)
+def test_model_learns_what_cost_misses(tmp_path, kind):
     recs = _synthetic_records()
-    m = model.train(recs)
+    m = model.train(recs, kind=kind)
     path = tmp_path / "m.pkl"
     m.save(str(path))
     m2 = model.RuntimeModel.load(str(path))
     b, h = m2.predict_ms([FIX["base"], FIX["head"]], [{"work_mem_kb": 4096}] * 2)
-    assert h / b > 3  # learned the plan-shape penalty that cost barely shows
+    assert h / b > 3, kind  # learned the plan-shape penalty that cost barely shows
+
+
+def test_evaluate_reports_both_predictors():
+    recs = _synthetic_records()
     res = model.evaluate(recs, split="random")
     assert res["model"]["median"] < res["postgres_cost_baseline"]["median"]
     assert model.evaluate(recs, split="template")["n_test"] == len(recs)
@@ -108,3 +113,22 @@ def test_markdown_report_flags_regression():
     md = gate.to_markdown(rep)
     assert "1 likely regression" in md and "🔴 regression" in md
     assert md.index("`a`") < md.index("`b`")
+
+
+def test_querygen_produces_connected_joins():
+    from sqlregress.querygen import random_query
+    r = random.Random(3)
+    for _ in range(200):
+        sql = random_query(r, {"n_cust": 1000})
+        n_tables = sql.split(" FROM ")[1].split(" WHERE ")[0].split(" GROUP BY")[0].split(" ORDER BY")[0].split(" LIMIT")[0].count(",") + 1
+        n_joins = sql.count(" = ") - sql.count("_custkey = ") + sql.count(".o_custkey = c.c_custkey")
+        assert sql.startswith("SELECT ")
+        assert n_joins >= n_tables - 1  # spanning tree of FK joins, no cross products
+
+
+def test_tree_flatten_parents_and_depths():
+    from sqlregress.treemodel import NODE_DIM, flatten
+    f, parent, depth, pid = flatten([FIX["base"], FIX["head"]], [{}, {}])
+    assert f.shape[1] == NODE_DIM
+    assert (depth[parent >= 0] == depth[parent[parent >= 0]] + 1).all()
+    assert int((parent == -1).sum()) == 2 and set(pid.tolist()) == {0, 1}

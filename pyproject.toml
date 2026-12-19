@@ -4,13 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sqlregress"
-version = "0.1.0"
+version = "0.2.0"
 description = "Predict SQL query runtime regressions before deploy from Postgres EXPLAIN plans"
 requires-python = ">=3.10"
 dependencies = [
   "psycopg[binary]>=3.1",
   "numpy>=1.26",
   "scikit-learn==1.10.0",  # pinned: models/model.pkl is a pickle tied to this version
+  "torch==2.16.0",          # tree-structured plan model; CPU build is enough
 ]
 
 [project.optional-dependencies]
