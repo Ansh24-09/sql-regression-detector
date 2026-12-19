@@ -13,8 +13,15 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_gate_flags_dropped_primary_key(tmp_path):
     from sqlregress import datagen, db, gate, model, workload
 
+    # Pin the schema to the two base migrations so later migrations in the
+    # repo (or a PR under test) can't change what this test starts from.
+    schema = tmp_path / "schema"
+    schema.mkdir()
+    for name in ("001_tables.sql", "002_indexes.sql"):
+        shutil.copy(ROOT / "migrations" / name, schema / name)
+
     conn = db.connect()
-    datagen.setup(conn, str(ROOT / "migrations"), sf=0.02)
+    datagen.setup(conn, str(schema), sf=0.02)
     data = tmp_path / "plans.jsonl"
     workload.collect(conn, str(data), n=300, seed=1)
     m = model.train(list(workload.iter_records(str(data))))
@@ -22,7 +29,7 @@ def test_gate_flags_dropped_primary_key(tmp_path):
     base = tmp_path / "base"
     head = tmp_path / "head"
     for d in (base, head):
-        shutil.copytree(ROOT / "migrations", d / "migrations")
+        shutil.copytree(schema, d / "migrations")
         shutil.copytree(ROOT / "queries", d / "queries")
     (head / "migrations" / "900_drop_pk.sql").write_text("ALTER TABLE lineitem DROP CONSTRAINT lineitem_pkey;")
 
