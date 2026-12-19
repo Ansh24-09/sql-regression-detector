@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sqlregress"
+version = "0.1.0"
+description = "Predict SQL query runtime regressions before deploy from Postgres EXPLAIN plans"
+requires-python = ">=3.10"
+dependencies = [
+  "psycopg[binary]>=3.1",
+  "numpy>=1.26",
+  "scikit-learn==1.10.0",  # pinned: models/model.pkl is a pickle tied to this version
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+sqlregress = "sqlregress.cli:main"
+
+[tool.setuptools]
+packages = ["sqlregress"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

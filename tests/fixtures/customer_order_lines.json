@@ -1,0 +1,122 @@
+{
+ "base": {
+  "Node Type": "Nested Loop",
+  "Parallel Aware": false,
+  "Async Capable": false,
+  "Join Type": "Inner",
+  "Startup Cost": 17.25,
+  "Total Cost": 14302.04,
+  "Plan Rows": 4400,
+  "Plan Width": 17,
+  "Inner Unique": false,
+  "Plans": [
+   {
+    "Node Type": "Bitmap Heap Scan",
+    "Parent Relationship": "Outer",
+    "Parallel Aware": false,
+    "Async Capable": false,
+    "Relation Name": "orders",
+    "Alias": "orders",
+    "Startup Cost": 16.82,
+    "Total Cost": 1249.79,
+    "Plan Rows": 1100,
+    "Plan Width": 4,
+    "Recheck Cond": "(o_custkey = 3)",
+    "Plans": [
+     {
+      "Node Type": "Bitmap Index Scan",
+      "Parent Relationship": "Outer",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Index Name": "idx_orders_custkey",
+      "Startup Cost": 0.0,
+      "Total Cost": 16.55,
+      "Plan Rows": 1100,
+      "Plan Width": 0,
+      "Index Cond": "(o_custkey = 3)"
+     }
+    ]
+   },
+   {
+    "Node Type": "Index Scan",
+    "Parent Relationship": "Inner",
+    "Parallel Aware": false,
+    "Async Capable": false,
+    "Scan Direction": "Forward",
+    "Index Name": "lineitem_pkey",
+    "Relation Name": "lineitem",
+    "Alias": "lineitem",
+    "Startup Cost": 0.42,
+    "Total Cost": 11.82,
+    "Plan Rows": 5,
+    "Plan Width": 17,
+    "Index Cond": "(l_orderkey = orders.o_orderkey)"
+   }
+  ]
+ },
+ "head": {
+  "Node Type": "Hash Join",
+  "Parallel Aware": false,
+  "Async Capable": false,
+  "Join Type": "Inner",
+  "Startup Cost": 1263.54,
+  "Total Cost": 15584.56,
+  "Plan Rows": 4400,
+  "Plan Width": 17,
+  "Inner Unique": true,
+  "Hash Cond": "(lineitem.l_orderkey = orders.o_orderkey)",
+  "Plans": [
+   {
+    "Node Type": "Seq Scan",
+    "Parent Relationship": "Outer",
+    "Parallel Aware": false,
+    "Async Capable": false,
+    "Relation Name": "lineitem",
+    "Alias": "lineitem",
+    "Startup Cost": 0.0,
+    "Total Cost": 12745.98,
+    "Plan Rows": 599998,
+    "Plan Width": 17
+   },
+   {
+    "Node Type": "Hash",
+    "Parent Relationship": "Inner",
+    "Parallel Aware": false,
+    "Async Capable": false,
+    "Startup Cost": 1249.79,
+    "Total Cost": 1249.79,
+    "Plan Rows": 1100,
+    "Plan Width": 4,
+    "Plans": [
+     {
+      "Node Type": "Bitmap Heap Scan",
+      "Parent Relationship": "Outer",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Relation Name": "orders",
+      "Alias": "orders",
+      "Startup Cost": 16.82,
+      "Total Cost": 1249.79,
+      "Plan Rows": 1100,
+      "Plan Width": 4,
+      "Recheck Cond": "(o_custkey = 3)",
+      "Plans": [
+       {
+        "Node Type": "Bitmap Index Scan",
+        "Parent Relationship": "Outer",
+        "Parallel Aware": false,
+        "Async Capable": false,
+        "Index Name": "idx_orders_custkey",
+        "Startup Cost": 0.0,
+        "Total Cost": 16.55,
+        "Plan Rows": 1100,
+        "Plan Width": 0,
+        "Index Cond": "(o_custkey = 3)"
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}
