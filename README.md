@@ -56,44 +56,45 @@ v0.1's weak spot was new query shapes: on held-out templates it barely beat Post
 
 ### Held-out templates (q-error, lower is better)
 
-Each of the 12 hand-written templates is predicted by a model that never saw it, trained on the other 11 plus the generated queries. Predictions are pooled across all 3,000 template runs. Source: [`results/generalization.json`](results/generalization.json), reproduced with `python scripts/generalization.py data/plans.jsonl data/gen.jsonl results/generalization.json`.
+Each of the 12 hand-written templates is predicted by a model that never saw it, trained on the other 11 plus the generated queries. Predictions are pooled across all 3,000 template runs. Machine A is the Linux container; machine B is an Apple M3 (8 GB), each with its own freshly collected data. Machine A's file is [`results/generalization.json`](results/generalization.json); reproduce with `python scripts/generalization.py data/plans.jsonl data/gen.jsonl results/generalization.json`.
 
-| predictor | median | p90 | p95 | p99 |
+| predictor | median (A / B) | p90 (A / B) | p95 (A / B) | p99 (A / B) |
 |---|---|---|---|---|
-| Postgres cost, calibrated to ms | 1.60 | 5.14 | 7.40 | 26.79 |
-| v0.1: GBM, 11 templates only | 1.57 | 4.27 | 8.47 | 15.17 |
-| tree network, 11 templates only | 2.18 | 10.94 | 20.23 | 70.00 |
-| GBM + generated queries | 1.31 | 3.45 | 5.02 | 12.70 |
-| residual-over-cost GBM + generated queries | 1.29 | 2.72 | 4.07 | 12.47 |
-| tree network + generated queries | 1.30 | 2.92 | 4.07 | 17.95 |
-| **v0.2: ensemble (residual GBM + tree) + generated queries** | 1.26 | 2.44 | 3.26 | 15.04 |
+| Postgres cost, calibrated to ms | 1.60 / 1.89 | 5.14 / 7.49 | 7.40 / 11.98 | 26.79 / 28.88 |
+| v0.1: GBM, 11 templates only | 1.57 / 1.45 | 4.27 / 4.01 | 8.47 / 7.41 | 15.17 / 27.77 |
+| tree network, 11 templates only | 2.18 / 2.24 | 10.94 / 9.25 | 20.23 / 19.40 | 70.00 / 31.94 |
+| GBM + generated queries | 1.31 / 1.32 | 3.45 / 2.75 | 5.02 / 3.50 | 12.70 / 9.58 |
+| residual-over-cost GBM + generated queries | 1.29 / 1.29 | 2.72 / 2.19 | 4.07 / 3.05 | 12.47 / 12.12 |
+| tree network + generated queries | 1.30 / 1.34 | 2.92 / 4.72 | 4.07 / 6.33 | 17.95 / 19.46 |
+| **v0.2: ensemble (residual GBM + tree) + generated queries** | **1.26 / 1.30** | **2.44 / 2.78** | **3.26 / 3.75** | **15.04 / 15.72** |
 
 **Zero-shot** (trained on generated queries only, no hand-written template at all):
 
-| predictor | median | p90 | p95 | p99 |
+| predictor | median (A / B) | p90 (A / B) | p95 (A / B) | p99 (A / B) |
 |---|---|---|---|---|
-| Postgres cost, calibrated to ms | 1.66 | 13.94 | 27.93 | 108.46 |
-| residual-over-cost GBM | 1.34 | 2.68 | 3.90 | 15.26 |
-| tree network | 1.29 | 2.81 | 3.80 | 7.08 |
-| **v0.2 ensemble** | 1.28 | 2.38 | 3.22 | 10.32 |
+| Postgres cost, calibrated to ms | 1.66 / 1.90 | 13.94 / 21.70 | 27.93 / 32.19 | 108.46 / 143.30 |
+| residual-over-cost GBM | 1.34 / 1.33 | 2.68 / 2.54 | 3.90 / 4.29 | 15.26 / 11.48 |
+| tree network | 1.29 / 1.41 | 2.81 / 2.68 | 3.80 / 3.15 | 7.08 / 6.31 |
+| **v0.2 ensemble** | **1.28 / 1.38** | **2.38 / 2.16** | **3.22 / 2.78** | **10.32 / 8.32** |
 
 What this shows:
-- On unseen shapes the v0.2 ensemble cuts p90 error from 4.27 to 2.44 and p95 from 8.47 to 3.26, roughly half of Postgres's 5.14 and 7.40.
+- On unseen shapes the v0.2 ensemble cuts p90 error from 4.0–4.3 (v0.1) to 2.4–2.8, against 5.1–7.5 for Postgres, on both machines.
+- No single model wins everywhere. The residual GBM alone was best on machine B's held-out templates (p90 2.19), while the tree network was unstable across machines (p90 2.92 vs 4.72). The ensemble is never the worst and is close to the best on both, which is why it's the default.
 - Generated queries matter more than the architecture. The tree network trained on 11 templates alone is *worse* than v0.1 (p90 10.9), but with the generated queries it matches the residual GBM.
-- The tail is still the weak spot. p99 is 15, so the worst 1% of predictions on unseen shapes are still off by more than 10×.
+- The tail is still the weak spot. p99 is about 15 on both machines, so the worst 1% of predictions on unseen shapes are still off by more than 10×.
 
 ### Injected regressions with v0.2
 
-The 14 scenarios × 10 queries benchmark was run 3 times. All models are scored on the same measured pairs, so the "real" count is identical within a run. Totals are pooled over the 3 runs (machine A). Per-run files are in [`results/inject/`](results/inject/).
+The 14 scenarios × 10 queries benchmark was run 3 times on each machine. All models are scored on the same measured pairs, so the count of real regressions is identical within a run. Totals are pooled over the 3 runs. Machine A's per-run files are in [`results/inject/`](results/inject/).
 
-| detector | caught | missed | false alarms | recall | precision |
-|---|---|---|---|---|---|
-| **v0.2 ensemble** | 37 | 6 | 11 | 86% | 77% |
-| v0.1 GBM | 30 | 13 | 3 | 70% | 91% |
-| Postgres cost ratio | 31 | 12 | 5 | 72% | 86% |
-| flag any plan change | 43 | 0 | 65 | 100% | 40% |
+| detector | A: caught / real | A: false alarms | B: caught / real | B: false alarms | recall (A / B) | precision (A / B) |
+|---|---|---|---|---|---|---|
+| **v0.2 ensemble** | **37 / 43** | 11 | **48 / 54** | 0 | **86% / 89%** | **77% / 100%** |
+| v0.1 GBM | 30 / 43 | 3 | — | — | 70% / — | 91% / — |
+| Postgres cost ratio | 31 / 43 | 5 | 36 / 54 | 0 | 72% / 67% | 86% / 100% |
+| flag any plan change | 43 / 43 | 65 | 54 / 54 | 54 | 100% / 100% | 40% / 50% |
 
-v0.2 catches more regressions at the cost of more false alarms. Every one of its false alarms was a real slowdown that only just missed the benchmark's definition. All of them came from dropping `idx_orders_custkey`: either 300–500× slower but under the 5 ms absolute bar (0.01 → 4.4–5.0 ms), or 1.4–2.4× slower at 3–5 ms. Raise `--min-delta-ms` if your team only cares about bigger regressions.
+On machine B, all three runs gave identical results. On machine A, every v0.2 false alarm was a real slowdown that only just missed the benchmark's definition. All of them came from dropping `idx_orders_custkey`: either 300–500× slower but under the 5 ms absolute bar (0.01 → 4.4–5.0 ms), or 1.4–2.4× slower at 3–5 ms. Raise `--min-delta-ms` if your team only cares about bigger regressions.
 
 ## v0.1 results
 
@@ -190,8 +191,8 @@ models/model.pkl     trained model (pickle: only load files you produced)
 4. **Weight by traffic.** Read `pg_stat_statements` from production to rank flagged queries by calls × Δms.
 5. **Cardinality model.** Predict per-node actual rows rather than end-to-end time, which is how the research systems (MSCN, Bao) approach it.
 
-## Resume bullets (numbers from this repo)
+## Resume bullets (numbers from this repo, reproduced on two machines)
 
 - Built a Postgres CI gate that predicts query-runtime regressions from `EXPLAIN` plans before deploy and comments plan diffs on PRs; evaluates migrations as what-if scenarios using transactional DDL (apply, `EXPLAIN`, roll back).
-- Cut p90 runtime-prediction error on never-seen query shapes from 4.3× to 2.4× (Postgres's own estimate: 5.1×) with a PyTorch tree network over plan nodes ensembled with a residual-over-cost GBM, trained on 7,000 `EXPLAIN ANALYZE` runs including 4,000 randomly generated join queries.
-- Caught 86% of injected regressions (dropped indexes, config changes, non-sargable rewrites) vs 72% for Postgres's cost ratio, over 3 benchmark runs; naive plan diffing reaches 100% recall at only 40% precision.
+- Cut p90 runtime-prediction error on never-seen query shapes from 4.0–4.3× to 2.4–2.8× (Postgres's own estimate: 5.1–7.5×) with a PyTorch tree network over plan nodes ensembled with a residual-over-cost GBM, trained on 7,000 `EXPLAIN ANALYZE` runs including 4,000 randomly generated join queries.
+- Caught 86–89% of injected regressions (dropped indexes, config changes, non-sargable rewrites) vs 67–72% for Postgres's cost ratio, over 3 runs on each of two machines.
