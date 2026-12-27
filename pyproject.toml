@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sqlregress"
-version = "0.3.0"
+version = "1.0.0"
 description = "Predict SQL query runtime regressions before deploy from Postgres EXPLAIN plans"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }

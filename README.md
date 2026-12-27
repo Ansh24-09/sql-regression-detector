@@ -55,7 +55,7 @@ jobs:
         options: --health-cmd pg_isready --health-interval 5s --health-retries 10
     steps:
       - uses: actions/checkout@v7
-      - uses: Ansh24-09/sql-regression-detector@main
+      - uses: Ansh24-09/sql-regression-detector@v1
         with:
           database-url: postgresql://postgres:postgres@localhost:5432/postgres
           migrations: migrations
