@@ -275,3 +275,7 @@ models/model.pkl     trained model (pickle: only load files you produced)
 3. **Uncertainty.** Quantile regression or an ensemble, so the gate says "likely 3–9× slower" and only blocks when the lower bound crosses the threshold.
 4. **Weight by traffic.** Read `pg_stat_statements` from production to rank flagged queries by calls × Δms.
 5. **Cardinality model.** Predict per-node actual rows rather than end-to-end time, which is how the research systems (MSCN, Bao) approach it.
+
+## License
+
+[MIT](LICENSE)

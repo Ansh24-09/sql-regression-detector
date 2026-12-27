@@ -7,6 +7,7 @@ name = "sqlregress"
 version = "0.3.0"
 description = "Predict SQL query runtime regressions before deploy from Postgres EXPLAIN plans"
 requires-python = ">=3.10"
+license = { file = "LICENSE" }
 dependencies = [
   "psycopg[binary]>=3.1",
   "numpy>=1.26",
