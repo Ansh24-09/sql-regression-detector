@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sqlregress import db, diff, features, gate, model
+from sqlregress import db, diff, features, gate, migrations, model
 
 FIX = json.loads((Path(__file__).parent / "fixtures" / "customer_order_lines.json").read_text())
 
@@ -89,13 +89,15 @@ def test_pending_migrations(tmp_path):
     (head / "001.sql").write_text("CREATE TABLE a (x int);")
     (head / "002.sql").write_text("CREATE INDEX i ON a (x, x);")  # edited after apply
     (head / "003.sql").write_text("DROP INDEX i;")
+    (base / "000.sql").write_text("CREATE TABLE z (a int, b int);\n-- migrate:down\nDROP TABLE z;")
+    (head / "000.sql").write_text("CREATE TABLE z (\n  a int, -- note\n  b int);\n-- migrate:down\nDROP TABLE IF EXISTS z;")
     pending, warnings = gate.pending_migrations(base, head)
     assert [p.name for p in pending] == ["002.sql", "003.sql"]
     assert len(warnings) == 1 and "002.sql" in warnings[0]
 
 
 def test_split_sql_and_mem_parsing():
-    assert db.split_sql("-- c\nSELECT 1;\n\nSELECT 2;") == ["SELECT 1", "SELECT 2"]
+    assert migrations.split_sql("-- c\nSELECT 1;\n\nSELECT 2;") == ["SELECT 1", "SELECT 2"]
     assert db.parse_mem_kb("4MB") == 4096
     assert db.parse_mem_kb("64kB") == 64
     with pytest.raises(ValueError):

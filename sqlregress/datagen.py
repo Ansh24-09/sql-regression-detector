@@ -12,7 +12,7 @@ import time
 
 import psycopg
 
-from .db import migration_files, split_sql
+from .migrations import migration_files, read_migration, split_sql
 
 DATA_SQL = """
 SELECT setseed({seed});
@@ -81,7 +81,7 @@ def setup(conn: psycopg.Connection, migrations_dir: str, sf: float = 0.05, seed:
         for t in TABLES:
             cur.execute(f"DROP TABLE IF EXISTS {t} CASCADE")
         for path in migration_files(migrations_dir):
-            for stmt in split_sql(path.read_text()):
+            for stmt in split_sql(read_migration(path)):
                 cur.execute(stmt)
         for stmt in split_sql(DATA_SQL.format(seed=seed, **sizes(sf))):
             cur.execute(stmt)

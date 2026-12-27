@@ -20,6 +20,86 @@ PR adds migrations/003_drop_lineitem_pk.sql
  ratio ≥ 1.5× and Δ ≥ 5 ms  →  🔴 PR comment + failed check
 ```
 
+## Add it to your repository
+
+You need your schema as `.sql` migrations and the queries you care about, one per file. There is nothing to sign up for, and it only ever touches a throwaway Postgres inside the CI job.
+
+**1.** Put your important queries in `queries/`, with real values in place of parameters:
+
+```sql
+-- queries/order_history.sql
+SELECT id, status, created_at FROM purchases
+WHERE user_id = 1234 ORDER BY created_at DESC LIMIT 20;
+```
+
+**2.** Write a `seed.sql` that fills the tables with a realistic number of rows. `generate_series` is enough ([example](examples/shop/seed.sql)). Without data, every table is empty, Postgres scans everything, and the check can't tell you much.
+
+**3.** Add `.github/workflows/sql-plan-check.yml`:
+
+```yaml
+name: sql-plan-check
+on:
+  pull_request:
+    paths: ["migrations/**", "queries/**"]
+permissions:
+  contents: read
+  pull-requests: write   # for the comment
+jobs:
+  plan-check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Ansh24-09/sql-regression-detector@main
+        with:
+          database-url: postgresql://postgres:postgres@localhost:5432/postgres
+          migrations: migrations
+          queries: queries
+          seed: seed.sql
+```
+
+The next pull request that adds a migration or edits a query gets a comment like this one, from dropping an index in [`examples/shop`](examples/shop):
+
+| query | status | predicted ms (base → head) | model Δ | PG cost Δ | measured ms (base → head) | plan change |
+|---|---|---|---|---|---|---|
+| `product_buyers` | 🔴 regression | 0.52 → 20.63 | 39.56× | 8.90× | 0.34 → 25.49 | `i`: Bitmap Heap Scan using purchase_items_product_id_idx → Seq Scan |
+
+### Inputs
+
+| input | default | |
+|---|---|---|
+| `database-url` | required | an empty, disposable Postgres database |
+| `migrations` | `migrations` | directory of `.sql` migrations |
+| `queries` | `queries` | directory of queries to protect |
+| `seed` | | SQL file that loads representative data |
+| `setup-command` | | builds the base database your own way, instead of `migrations` and `seed`; `DATABASE_URL` is set |
+| `ratio`, `min-delta-ms` | `1.5`, `5` | flag a query when it gets this many times slower *and* this many ms slower |
+| `verify` | `true` | also run each query on both sides and report measured times |
+| `fail-on-regression` | `true` | set to `false` to only report |
+| `comment` | `true` | post the report on the pull request |
+| `base-ref` | the PR's base | what to compare against on other events, e.g. `HEAD~1` with `fetch-depth: 2` on checkout |
+| `model` | the bundled model | your own model file |
+
+Outputs: `regressions` (count, empty if the change couldn't be evaluated), `report` (markdown path), `json` (JSON path).
+
+### Migration formats
+
+Plain numbered files and the layouts of golang-migrate, dbmate, goose, sql-migrate, node-pg-migrate, Flyway, Prisma and Drizzle are recognised: files are applied in version order and "down" sections are ignored. If your migrations aren't SQL (Rails, Django, Alembic), use `setup-command` to build the base database, and export the change under review as a `.sql` file in `migrations`.
+
+### Limits
+
+- **The bundled model was trained on one TPC-H style schema.** On the example app, which it never saw, dropping each of the three secondary indexes and one primary key flagged 6 queries, and all 6 were at least 5× slower when measured. That is a small test, so read the measured column, and start with `fail-on-regression: false` if you want to watch it first.
+- Only predictions fail the job. A query that measures slower without being predicted slower is marked 🟡 and passes, because CI timings are noisy. That is also how a slowdown inside a function shows up, since `EXPLAIN` can't see into it.
+- Results are only as good as the seed data. Real volumes and skew matter more than real values.
+- A pull request's migrations run inside a transaction that is rolled back. `CONCURRENTLY` is dropped, and statements such as `VACUUM` that can't run in a transaction are skipped with a warning. A new enum value can't be used by a later migration in the same pull request.
+- Pull requests from forks get a read-only token, so their report goes to the job summary instead of a comment.
+- Linux runners only.
+
 ## Why
 
 A schema change that looks harmless (drop an "unused" index, change a setting, rewrite a predicate) can flip a query plan and take a hot path from 4 ms to 40 ms. Postgres's cost estimate often barely moves when this happens, because cost units are built on cardinality estimates that are wrong for skewed or correlated data. Here is the gate's real output for dropping `lineitem`'s primary key:
@@ -135,7 +215,7 @@ On machine A, the misses were three cases where the model got the direction righ
 
 Caveat: the benchmark queries come from the same templates the model was trained on, and dropped-index environments were part of training. That matches how you'd deploy it, but it isn't a test of generalization to unseen queries. The leave-one-template-out rows above are that test.
 
-## Quick start
+## Develop or retrain
 
 ```bash
 pip install -e ".[dev]"
@@ -167,16 +247,21 @@ sqlregress/
   treemodel.py       bottom-up tree network over plan nodes (PyTorch), residual over cost
   model.py           model kinds (gbm, residual, tree, ensemble), calibrated-cost baseline, q-error eval
   diff.py            deterministic structural plan diff
+  migrations.py      finds, orders and splits migrations from common tools
+  prepare.py         builds the base database from your migrations and seed
+  comment.py         the pull request comment
   gate.py            base vs head comparison, migration checks, markdown report
   inject.py          injected-regression benchmark
+action.yml           the GitHub Action (body in scripts/action.sh)
+examples/shop/       a small app to try it on
 .github/workflows/
-  plan-check.yml     the PR gate (Postgres service, comment on PR, fail on regression)
-  ci.yml             tests
+  plan-check.yml     this repository using its own action
+  ci.yml             tests, plus the action run end to end on examples/shop
 results/             generalization.json, inject/, eval.json behind the tables above
 models/model.pkl     trained model (pickle: only load files you produced)
 ```
 
-## Two-week plan
+## Roadmap
 
 **Week 1 (done in this MVP):** data generator with skew and correlation, workload templates, `EXPLAIN ANALYZE` collector, featurizer, plan diff, transactional what-if gate.
 
@@ -184,15 +269,9 @@ models/model.pkl     trained model (pickle: only load files you produced)
 
 **v0.2 (done):** random query generator, residual-over-cost GBM, tree network, ensemble, held-out-template and zero-shot evaluation.
 
-**Next, in order of resume value:**
+**Next:**
 1. **Fix the tail.** p99 on unseen shapes is still above 10×. Look at the worst predictions per template, and add per-node `EXPLAIN ANALYZE` timings (`TIMING ON`) as auxiliary training targets.
 2. **Join Order Benchmark (IMDB).** It's the standard benchmark for cardinality misestimates and makes the results comparable to published work.
 3. **Uncertainty.** Quantile regression or an ensemble, so the gate says "likely 3–9× slower" and only blocks when the lower bound crosses the threshold.
 4. **Weight by traffic.** Read `pg_stat_statements` from production to rank flagged queries by calls × Δms.
 5. **Cardinality model.** Predict per-node actual rows rather than end-to-end time, which is how the research systems (MSCN, Bao) approach it.
-
-## Resume bullets (numbers from this repo, reproduced on two machines)
-
-- Built a Postgres CI gate that predicts query-runtime regressions from `EXPLAIN` plans before deploy and comments plan diffs on PRs; evaluates migrations as what-if scenarios using transactional DDL (apply, `EXPLAIN`, roll back).
-- Cut p90 runtime-prediction error on never-seen query shapes from 4.0–4.3× to 2.4–2.8× (Postgres's own estimate: 5.1–7.5×) with a PyTorch tree network over plan nodes ensembled with a residual-over-cost GBM, trained on 7,000 `EXPLAIN ANALYZE` runs including 4,000 randomly generated join queries.
-- Caught 86–89% of injected regressions (dropped indexes, config changes, non-sargable rewrites) vs 67–72% for Postgres's cost ratio, over 3 runs on each of two machines.

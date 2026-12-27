@@ -19,10 +19,55 @@ jobs:
     env:
       SQLREGRESS_DSN: postgresql://postgres@localhost:5432/tpch
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
       - run: pip install -e ".[dev]"
       - run: pytest -q
+
+  # Runs the published action the way another repository would: a commit that
+  # drops an index in the example app must be flagged, and a harmless one must not.
+  action:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - migration: DROP INDEX purchase_items_product_id_idx;
+            expected: 1
+          - migration: ALTER TABLE users ADD COLUMN note text;
+            expected: 0
+    steps:
+      - uses: actions/checkout@v7
+      - name: Commit a schema change to the example app
+        env:
+          MIGRATION: ${{ matrix.migration }}
+        run: |
+          echo "$MIGRATION" > examples/shop/migrations/003_change.sql
+          git add -A
+          git -c user.name=ci -c user.email=ci@localhost commit -qm "schema change"
+      - uses: ./
+        id: plan
+        with:
+          database-url: postgresql://postgres:postgres@localhost:5432/postgres
+          migrations: examples/shop/migrations
+          queries: examples/shop/queries
+          seed: examples/shop/seed.sql
+          base-ref: HEAD~1
+          fail-on-regression: "false"
+          comment: "false"
+      - name: Check the result
+        env:
+          EXPECTED: ${{ matrix.expected }}
+          ACTUAL: ${{ steps.plan.outputs.regressions }}
+        run: test "$ACTUAL" = "$EXPECTED"
