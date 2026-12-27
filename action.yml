@@ -1,0 +1,96 @@
+name: SQL Query Regression Detector
+description: Comments on pull requests when a migration or query change is likely to make a Postgres query slower.
+author: Ansh24-09
+branding:
+  icon: database
+  color: red
+
+inputs:
+  database-url:
+    description: Postgres connection URL of an empty, disposable database (usually a service container). Its contents are changed.
+    required: true
+  migrations:
+    description: Directory of .sql migrations, relative to the repository root.
+    default: migrations
+  queries:
+    description: Directory of queries to protect, one .sql file per query.
+    default: queries
+  seed:
+    description: SQL file that loads representative data after the base branch's migrations. Strongly recommended.
+    default: ""
+  setup-command:
+    description: Shell command that builds the base database instead of `migrations` and `seed`. Runs in the base branch's checkout with DATABASE_URL set.
+    default: ""
+  ratio:
+    description: Flag a query when its predicted runtime grows by at least this factor...
+    default: "1.5"
+  min-delta-ms:
+    description: ...and by at least this many milliseconds.
+    default: "5"
+  verify:
+    description: Also run each query before and after the change and show measured times next to the predictions.
+    default: "true"
+  fail-on-regression:
+    description: Fail the job when a query is flagged or a migration cannot be evaluated. When false, only report.
+    default: "true"
+  comment:
+    description: Post the report as a pull request comment (needs the pull-requests write permission).
+    default: "true"
+  base-ref:
+    description: Git ref or SHA to compare against. Defaults to the pull request's base; required for other events, where actions/checkout needs a fetch-depth that includes it.
+    default: ""
+  model:
+    description: Path to your own trained model file. Only use files you trust, because loading one runs code.
+    default: ""
+  github-token:
+    description: Token used to post the comment.
+    default: ${{ github.token }}
+
+outputs:
+  regressions:
+    description: Number of queries flagged. Empty when the change could not be evaluated.
+    value: ${{ steps.check.outputs.regressions }}
+  report:
+    description: Path to the markdown report.
+    value: ${{ steps.check.outputs.report }}
+  json:
+    description: Path to the JSON report.
+    value: ${{ steps.check.outputs.json }}
+
+runs:
+  using: composite
+  steps:
+    - id: python
+      uses: actions/setup-python@v7
+      with:
+        python-version: "3.12"
+        update-environment: false   # leave the caller's Python alone
+    - name: Install sqlregress
+      shell: bash
+      env:
+        PYTHON: ${{ steps.python.outputs.python-path }}
+      run: |
+        "$PYTHON" -m venv "$RUNNER_TEMP/sqlregress-venv"
+        pip="$RUNNER_TEMP/sqlregress-venv/bin/pip"
+        "$pip" install -q torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+        "$pip" install -q "$GITHUB_ACTION_PATH"
+    - id: check
+      name: Compare query plans
+      shell: bash
+      env:
+        SQLREGRESS_DSN: ${{ inputs.database-url }}
+        INPUT_MIGRATIONS: ${{ inputs.migrations }}
+        INPUT_QUERIES: ${{ inputs.queries }}
+        INPUT_SEED: ${{ inputs.seed }}
+        INPUT_SETUP_COMMAND: ${{ inputs.setup-command }}
+        INPUT_RATIO: ${{ inputs.ratio }}
+        INPUT_MIN_DELTA_MS: ${{ inputs.min-delta-ms }}
+        INPUT_VERIFY: ${{ inputs.verify }}
+        INPUT_FAIL_ON_REGRESSION: ${{ inputs.fail-on-regression }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+        INPUT_MODEL: ${{ inputs.model }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: bash "$GITHUB_ACTION_PATH/scripts/action.sh"

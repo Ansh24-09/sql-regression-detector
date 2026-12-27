@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 import re
 from contextlib import contextmanager
-from pathlib import Path
 from typing import Iterator
 
 import psycopg
@@ -69,13 +68,3 @@ def what_if(conn: psycopg.Connection, statements: list[str]) -> Iterator[psycopg
             for stmt in statements:
                 cur.execute(stmt)
             yield cur
-
-
-def split_sql(text: str) -> list[str]:
-    """Split a migration file into statements (no dollar-quoting support needed here)."""
-    lines = [ln for ln in text.splitlines() if not ln.strip().startswith("--")]
-    return [s.strip() for s in "\n".join(lines).split(";") if s.strip()]
-
-
-def migration_files(directory: str | Path) -> list[Path]:
-    return sorted(Path(directory).glob("*.sql"))
